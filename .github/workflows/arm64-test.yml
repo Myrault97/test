@@ -1,0 +1,79 @@
+
+name: ARM64 FFmpeg MXF Test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04-arm
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show system information
+        run: |
+          echo "===== CPU Architecture ====="
+          uname -m
+          echo "===== Kernel ====="
+          uname -r
+          echo "===== GLIBC ====="
+          ldd --version | head -n 1
+
+      - name: Download ARM64 FFmpeg
+        run: |
+          FILE="ffmpeg-n9.1-latest-linuxarm64-gpl-9.1.tar.xz"
+          URL="https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest"
+
+          curl -fL "$URL/$FILE" -o "$FILE"
+          curl -fL "$URL/checksums.sha256" -o checksums.sha256
+
+          grep -F "$FILE" checksums.sha256 | sha256sum -c -
+
+          mkdir ffmpeg
+          tar -xJf "$FILE" -C ffmpeg
+
+          FFMPEG=$(find "$PWD/ffmpeg" -type f -name ffmpeg | head -n 1)
+          chmod +x "$FFMPEG"
+          echo "FFMPEG=$FFMPEG" >> "$GITHUB_ENV"
+
+      - name: Check FFmpeg
+        run: |
+          "$FFMPEG" -version
+          "$FFMPEG" -hide_banner -encoders | grep libx264
+          "$FFMPEG" -hide_banner -encoders | grep aac
+
+      - name: Generate test MXF
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+          mkdir -p testdata output
+
+          ffmpeg -y \
+            -f lavfi -i testsrc2=size=640x360:rate=25 \
+            -f lavfi -i sine=frequency=1000:sample_rate=48000 \
+            -t 5 \
+            -c:v mpeg2video -b:v 2M \
+            -c:a pcm_s16le \
+            -f mxf testdata/sample.mxf
+
+      - name: Convert MXF to MP4
+        run: |
+          "$FFMPEG" -y \
+            -i testdata/sample.mxf \
+            -c:v libx264 -preset medium -crf 21 \
+            -c:a aac -b:a 192k \
+            -movflags +faststart \
+            output/sample.mp4
+
+          test -s output/sample.mp4
+
+          "$FFMPEG" -i output/sample.mp4 -f null -
+
+      - name: Upload test result
+        uses: actions/upload-artifact@v4
+        with:
+          name: ARM64-MXF-Test-Result
+          path: output/sample.mp4
